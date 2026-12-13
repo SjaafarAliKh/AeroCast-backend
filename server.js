@@ -3,6 +3,7 @@ const dotenv = require("dotenv").config();
 const cors = require("cors");
 const authRoutes = require("./routes/auth.routes");
 const connectToDB = require("./config/db");
+const productionRoutes = require("./routes/production.routes");
 
 
 const app = express();
@@ -11,6 +12,7 @@ const app = express();
 app.use(cors({ origin: process.env.CLIENT_URL }));
 app.use(express.json());
 app.use("/auth", authRoutes);
+app.use("/productions", productionRoutes);
 
 
 // Test Route
