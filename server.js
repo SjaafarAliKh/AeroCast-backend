@@ -8,20 +8,31 @@ const setupSocket = require("./config/socket");
 const authRoutes = require("./routes/auth.routes");
 const productionRoutes = require("./routes/production.routes");
 const sourceRoutes = require("./routes/source.routes");
-
+const takeLogRoutes = require("./routes/takeLog.routes");
 
 const app = express();
 
+const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:5173")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
 app.use(cors({
-  origin: process.env.CLIENT_URL || "http://localhost:5173",
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error(`CORS blocked for origin: ${origin}`));
+  },
   credentials: true,
-})
-);
+}));
+
 app.use(express.json());
 
 app.use("/auth", authRoutes);
 app.use("/productions", productionRoutes);
 app.use(sourceRoutes);
+app.use(takeLogRoutes);
 
 app.get("/", (req, res) => res.json({ message: "AeroCast API is running" }));
 
