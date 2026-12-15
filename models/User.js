@@ -21,7 +21,7 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ['director', 'engineer', 'technician'],
+      enum: ['director', 'engineer', 'replay_operator'],
       default: 'director'
     }
   },
