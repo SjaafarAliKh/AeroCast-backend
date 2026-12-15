@@ -29,12 +29,14 @@ app.use(cors({
 
 app.use(express.json());
 
+app.get("/health", (req, res) => res.status(200).json({ status: "ok" }));
+app.get("/", (req, res) => res.json({ message: "AeroCast API is running" }));
+
 app.use("/auth", authRoutes);
 app.use("/productions", productionRoutes);
 app.use(sourceRoutes);
 app.use(takeLogRoutes);
 
-app.get("/", (req, res) => res.json({ message: "AeroCast API is running" }));
 
 async function startServer() {
   try {
