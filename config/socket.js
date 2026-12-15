@@ -1,14 +1,27 @@
 const { Server } = require("socket.io");
 const jwt = require("jsonwebtoken");
 const Production = require("../models/Production");
+const TakeLog = require("../models/TakeLog");
+const Source = require("../models/Source");
 
+// In-memory store mapping shareToken -> latest PGM broadcast state for late joiners
 const roomState = new Map();
 
 function setupSocket(server) {
+    const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:5173")
+        .split(",")
+        .map((origin) => origin.trim())
+        .filter(Boolean);
+
     // Initialize Socket.io server with CORS matching the frontend origin
     const io = new Server(server, {
         cors: {
-            origin: process.env.CLIENT_URL || "http://localhost:5173",
+            origin: (origin, callback) => {
+                if (!origin || allowedOrigins.includes(origin)) {
+                    return callback(null, true);
+                }
+                return callback(new Error(`Socket CORS blocked for origin: ${origin}`));
+            },
             methods: ["GET", "POST"],
         },
     });
@@ -93,85 +106,77 @@ function setupSocket(server) {
 
         /**
          * Common handler for switching the Program source (CUT or AUTO).
-         * Updates the room state and broadcasts the new PGM to all viewers in that room.
+         * Verifies ownership & source, records TakeLog, updates Production, and broadcasts PGM.
          */
-        const handleProgramSwitch = (socket, payload, type = "CUT", durationMs = 0) => {
-            const shareToken = payload?.shareToken || socket.data.shareToken;
-            const {
-                sourceId,
-                videoUrl,
-                name,
-                currentTime = 0,
-                playbackRate = 1,
-                isPlaying = true,
-            } = payload || {};
+        const handleProgramSwitch = async (socket, payload, type = "CUT") => {
+            try {
+                const {
+                    productionId,
+                    sourceId,
+                    currentTime = 0,
+                    playbackRate = 1,
+                    isPlaying = true,
+                } = payload || {};
+                if (!productionId || !sourceId) return;
 
-            if (!shareToken || !sourceId) return;
+                // 1. Verify production exists and belongs to the authenticated user
+                const production = await Production.findById(productionId);
+                const userId = socket.data.user?._id || socket.data.user?.id;
+                if (!production || production.owner.toString() !== userId?.toString()) {
+                    return socket.emit("control_error", { message: "Not authorized." });
+                }
 
-            const prev = roomState.get(shareToken) || {};
+                // 2. Verify the selected source belongs to this production
+                const source = await Source.findOne({ _id: sourceId, production: productionId });
+                if (!source) {
+                    return socket.emit("control_error", {
+                        message: "Source not found in this production.",
+                    });
+                }
 
-            const state = {
-                ...prev,
-                pgmSourceId: sourceId,
-                videoUrl: videoUrl ?? prev.videoUrl ?? "",
-                name: name ?? prev.name ?? "",
-                currentTime,
-                playbackRate,
-                isPlaying,
-                transitionType: type,
-                durationMs,
-                updatedAt: Date.now(),
-            };
+                // 3. Record TakeLog entry and update active PGM state on Production
+                const [log] = await Promise.all([
+                    TakeLog.create({
+                        production: productionId,
+                        source: sourceId,
+                        performedBy: userId,
+                        action: type,
+                    }),
+                    Production.updateOne(
+                        { _id: productionId },
+                        { pgmSourceId: sourceId, programStartedAt: new Date() }
+                    ),
+                ]);
 
-            roomState.set(shareToken, state);
+                // 4. Build broadcast state payload for viewers and late joiners
+                const state = {
+                    pgmSourceId: sourceId,
+                    videoUrl: source.videoUrl,
+                    name: source.name,
+                    currentTime,
+                    playbackRate,
+                    isPlaying,
+                    transitionType: type,
+                    updatedAt: Date.now(),
+                };
 
-            // Broadcast the new PGM state to all viewers in this room only
-            viewerNs.to(shareToken).emit("pgm_change", state);
+                // 5. Cache latest room state and emit PGM switch to viewers in this room
+                roomState.set(production.shareToken, state);
+                viewerNs.to(production.shareToken).emit("pgm_change", state);
+
+                // 6. Confirm take log creation back to the director
+                socket.emit("take_logged", log);
+            } catch (err) {
+                console.error("handleProgramSwitch error:", err);
+                socket.emit("control_error", { message: "Failed to process switch." });
+            }
         };
 
         // Instant cut from PVW to PGM
-        socket.on("cut_pgm", (payload) =>
-            handleProgramSwitch(socket, payload, "CUT", 0)
-        );
+        socket.on("cut_pgm", (payload) => handleProgramSwitch(socket, payload, "CUT"));
 
-        // Timed auto transition (defaults to 800ms)
-        socket.on("auto_pgm", (payload) =>
-            handleProgramSwitch(socket, payload, "AUTO", payload?.durationMs || 800)
-        );
-
-        /**
-         * Synchronize playback metadata (currentTime, playbackRate, isPlaying).
-         * Used for replay slow-motion and to keep late joiners in sync.
-         */
-        socket.on("sync_playback", (payload) => {
-            const shareToken = payload?.shareToken || socket.data.shareToken;
-            if (!shareToken) return;
-
-            const prev = roomState.get(shareToken);
-            if (!prev) return;
-
-            const updated = {
-                ...prev,
-                currentTime:
-                    typeof payload.currentTime === "number" ? payload.currentTime : prev.currentTime,
-                playbackRate:
-                    typeof payload.playbackRate === "number" ? payload.playbackRate : prev.playbackRate,
-                isPlaying:
-                    typeof payload.isPlaying === "boolean" ? payload.isPlaying : prev.isPlaying,
-                updatedAt: Date.now(),
-            };
-
-            roomState.set(shareToken, updated);
-
-            // Push only the playback fields to viewers
-            viewerNs.to(shareToken).emit("playback_sync", {
-                pgmSourceId: updated.pgmSourceId,
-                currentTime: updated.currentTime,
-                playbackRate: updated.playbackRate,
-                isPlaying: updated.isPlaying,
-                updatedAt: updated.updatedAt,
-            });
-        });
+        // Timed auto transition from PVW to PGM
+        socket.on("auto_pgm", (payload) => handleProgramSwitch(socket, payload, "AUTO"));
     });
 
     return io;
