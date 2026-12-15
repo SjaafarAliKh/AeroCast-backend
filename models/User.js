@@ -19,6 +19,11 @@ const userSchema = new mongoose.Schema(
       type: String,
       required: true
     },
+    fullName: {
+      type: String,
+      required: true,
+      trim: true
+    },
     role: {
       type: String,
       enum: ['director', 'engineer', 'replay_operator'],

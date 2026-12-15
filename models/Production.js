@@ -16,7 +16,7 @@ const productionSchema = new mongoose.Schema(
         shareToken: {
             type: String,
             unique: true,
-            default: () => crypto.randomBytes(4).toString("hex"),
+            default: () => crypto.randomBytes(12).toString("base64url"),
         },
         owner: {
             type: mongoose.Schema.Types.ObjectId,

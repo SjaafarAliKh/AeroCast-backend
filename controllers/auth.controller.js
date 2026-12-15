@@ -6,9 +6,20 @@ const User = require("../models/User");
 async function signUp(req, res) {
   try {
     const { username, email, password, fullName, role } = req.body;
-    
-    if (!username || !email || !password || !fullName) {
-      return res.status(400).json({ message: "Please provide all required fields." });
+
+    // Validate types (prevent NoSQL injection)
+    if (
+      [username, email, password, fullName].some(
+        (v) => typeof v !== "string" || !v.trim()
+      )
+    ) {
+      return res.status(400).json({ message: "All fields are required." });
+    }
+
+    if (password.length < 8) {
+      return res
+        .status(400)
+        .json({ message: "Password must be at least 8 characters." });
     }
 
     const user = await User.create({
@@ -20,6 +31,8 @@ async function signUp(req, res) {
     return res.status(201).json(userData);
   } catch (err) {
     if (err.code === 11000) return res.status(409).json({ message: "Username or Email already exists." });
+    if (err.code === "ValidationError") return res.status(400).json({ message: err.message });
+
     return res.status(500).json({ message: "Internal Server Error" });
   }
 }
@@ -28,22 +41,28 @@ async function signUp(req, res) {
 async function signIn(req, res) {
   try {
     const { username, password } = req.body;
-    const user = await User.findOne({ username });
-    
+
+    // Prevent NoSQL injection
+    if (typeof username !== "string" || typeof password !== "string") {
+      return res.status(401).json({ message: "Invalid credentials." });
+    }
+
+    const user = await User.findOne({ username }).select("+hashedPassword");
+
     if (!user) return res.status(401).json({ message: "Invalid credentials." });
 
     const isMatch = await bcrypt.compare(password, user.hashedPassword);
     if (!isMatch) return res.status(401).json({ message: "Invalid credentials." });
 
     const token = jwt.sign(
-      { _id: user._id, role: user.role }, 
-      process.env.JWT_SECRET, 
+      { _id: user._id, role: user.role },
+      process.env.JWT_SECRET,
       { expiresIn: "8h" }
     );
 
-    return res.status(200).json({ 
-      accessToken: token, 
-      user: { _id: user._id, username: user.username, fullName: user.fullName, role: user.role } 
+    return res.status(200).json({
+      accessToken: token,
+      user: { _id: user._id, username: user.username, fullName: user.fullName, role: user.role }
     });
   } catch (err) {
     return res.status(500).json({ message: "Internal Server Error" });

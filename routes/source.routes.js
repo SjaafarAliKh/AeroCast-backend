@@ -7,6 +7,7 @@ router.use(verifyToken);
 
 router.post('/productions/:productionId/sources', sourceController.createSource);
 router.get('/productions/:productionId/sources', sourceController.getSources);
+router.put('/sources/:sourceId', sourceController.updateSource);
 router.delete('/sources/:sourceId', sourceController.deleteSource);
 
 module.exports = router;
