@@ -5,11 +5,10 @@ const TakeLog = require("../models/TakeLog");
 // 1. Create a Production
 async function createProduction(req, res) {
   try {
-    const { title, type } = req.body;
+    const { title } = req.body;
 
     const production = await Production.create({
       title,
-      type,
       owner: req.user._id,
     });
 
@@ -94,7 +93,7 @@ async function deleteProduction(req, res) {
     ]);
 
     await production.deleteOne();
-    
+
     return res.status(200).json({ message: "Production deleted successfully." });
   } catch (error) {
     return res.status(500).json({ message: "Internal Server Error" });
