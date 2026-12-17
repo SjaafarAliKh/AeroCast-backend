@@ -45,6 +45,7 @@ function setupSocket(server) {
                         pgmSourceId: src._id,
                         videoUrl: src.videoUrl,
                         name: src.name,
+                        status: src.status,
                         currentTime: 0,
                         playbackRate: 1,
                         isPlaying: true,
@@ -105,6 +106,30 @@ function setupSocket(server) {
             }
         });
 
+        socket.on("set_pvw", async ({ productionId, sourceId }) => {
+            try {
+                if (!productionId || !sourceId) return;
+
+                const production = await Production.findById(productionId);
+                const userId = socket.data.user?._id || socket.data.user?.id;
+                if (!production || production.owner.toString() !== userId?.toString()) {
+                    return socket.emit("control_error", { message: "Not authorized." });
+                }
+
+                const source = await Source.findOne({ _id: sourceId, production: productionId });
+                if (!source) {
+                    return socket.emit("control_error", { message: "Source not found." });
+                }
+
+                await Production.updateOne(
+                    { _id: productionId },
+                    { $set: { pvwSourceId: sourceId } }
+                );
+            } catch (err) {
+                console.error("set_pvw error:", err);
+            }
+        });
+
         const handleProgramSwitch = async (socket, payload, type = "CUT") => {
             try {
                 const {
@@ -146,6 +171,7 @@ function setupSocket(server) {
                     pgmSourceId: sourceId,
                     videoUrl: source.videoUrl,
                     name: source.name,
+                    status: source.status,
                     currentTime,
                     playbackRate,
                     isPlaying,
