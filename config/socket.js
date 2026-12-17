@@ -167,6 +167,8 @@ function setupSocket(server) {
                     ),
                 ]);
 
+                const previousState = roomState.get(production.shareToken);
+
                 const state = {
                     pgmSourceId: sourceId,
                     videoUrl: source.videoUrl,
@@ -176,11 +178,27 @@ function setupSocket(server) {
                     playbackRate,
                     isPlaying,
                     transitionType: type,
+                    transitionDuration: type === "AUTO" ? 1000 : 0,
+                    previousVideoUrl:
+                        type === "AUTO" ? previousState?.videoUrl || null : null,
+                    previousSourceId:
+                        type === "AUTO" ? previousState?.pgmSourceId || null : null,
+                    previousCurrentTime:
+                        type === "AUTO" ? previousState?.currentTime ?? 0 : 0,
+                    previousPlaybackRate:
+                        type === "AUTO" ? previousState?.playbackRate ?? 1 : 1,
+                    previousIsPlaying:
+                        type === "AUTO" ? previousState?.isPlaying !== false : false,
+                    previousUpdatedAt:
+                        type === "AUTO" ? previousState?.updatedAt ?? Date.now() : null,
                     updatedAt: Date.now(),
                 };
 
                 roomState.set(production.shareToken, state);
-                viewerNs.to(production.shareToken).emit("pgm_change", state);
+                viewerNs.to(production.shareToken).emit("pgm_change", {
+                    ...state,
+                    serverTime: Date.now(),
+                });
                 socket.emit("take_logged", log);
             } catch (err) {
                 console.error("handleProgramSwitch error:", err);
