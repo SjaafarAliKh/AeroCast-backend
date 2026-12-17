@@ -165,6 +165,66 @@ The API should be available at: `http://localhost:3000`
 - A **User** performs many **TakeLogs**.
 - The audience (Viewer) has no account — access is by `shareToken` only.
 
+
+### Entity Relationship Diagram (ERD)
+
+```mermaid
+erDiagram
+    USER ||--o{ PRODUCTION : "owns"
+    USER ||--o{ TAKELOG : "performs"
+
+    PRODUCTION ||--o{ SOURCE : "contains"
+    PRODUCTION ||--o{ TAKELOG : "records"
+    PRODUCTION }o--o| SOURCE : "pgmSourceId"
+    PRODUCTION }o--o| SOURCE : "pvwSourceId"
+
+    SOURCE ||--o{ TAKELOG : "appears in"
+
+    USER {
+        ObjectId _id PK
+        String username UK "unique, required"
+        String email UK "unique, required"
+        String hashedPassword "bcrypt"
+        String fullName "required"
+        String role "enum: director, engineer, replay_operator"
+        Date createdAt
+        Date updatedAt
+    }
+
+    PRODUCTION {
+        ObjectId _id PK
+        String title "required"
+        String status "enum: draft, live, ended"
+        String shareToken UK "unique, 16-char"
+        ObjectId owner FK "ref: User"
+        ObjectId pgmSourceId FK "ref: Source"
+        ObjectId pvwSourceId FK "ref: Source"
+        Date programStartedAt
+        Date createdAt
+        Date updatedAt
+    }
+
+    SOURCE {
+        ObjectId _id PK
+        ObjectId production FK "ref: Production"
+        String name "unique per production"
+        String videoUrl "required"
+        String type "enum: camera, replay, graphics"
+        String status "enum: ok, down"
+        Date createdAt
+        Date updatedAt
+    }
+
+    TAKELOG {
+        ObjectId _id PK
+        ObjectId production FK "ref: Production"
+        ObjectId source FK "ref: Source"
+        ObjectId performedBy FK "ref: User"
+        String action "enum: CUT, AUTO"
+        Date createdAt
+    }
+```
+
 ## API Base URL
 - Local development: `http://localhost:3000`
 - Production: `https://aerocast-backend.onrender.com`
