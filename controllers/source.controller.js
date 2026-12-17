@@ -60,6 +60,16 @@ exports.updateSource = async (req, res) => {
     Object.assign(source, updates);
     await source.save();
 
+    if (status !== undefined) {
+      const production = await Production.findById(source.production);
+      if (production && production.pgmSourceId?.toString() === source._id.toString()) {
+        const io = req.app.get("io");
+        if (io) {
+          io.of("/viewer").to(production.shareToken).emit("pgm_status", { status });
+        }
+      }
+    }
+
     res.json(source);
   } catch (err) {
     handleError(err, res);
@@ -75,6 +85,8 @@ exports.deleteSource = async (req, res) => {
     const { error, message } = await getOwnedProduction(source.production, req.user._id);
     if (error) return res.status(error).json({ message });
 
+    const production = await Production.findById(source.production);
+
     // Clear dangling references from Production if this source is on air
     await Production.updateOne(
       { _id: source.production, pgmSourceId: source._id },
@@ -85,8 +97,14 @@ exports.deleteSource = async (req, res) => {
       { $set: { pvwSourceId: null } }
     );
 
-    await source.deleteOne();
+    if (production && production.pgmSourceId?.toString() === source._id.toString()) {
+      const io = req.app.get("io");
+      if (io) {
+        io.of("/viewer").to(production.shareToken).emit("pgm_status", { status: "down" });
+      }
+    }
 
+    await source.deleteOne();
     res.json({ message: 'Source deleted.' });
   } catch (err) {
     handleError(err, res);
