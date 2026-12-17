@@ -1,161 +1,248 @@
-# AeroCast Backend API
+# AeroCast — Backend API
 
 ## Overview
-Node.js, Express and MongoDB REST API for **AeroCast**, a web-based simulator of a TV broadcast control room (OB Van). A Director creates a live **Production**, adds video **Sources** (CAM1, CAM2, EVS Replay), switches between Preview (PVW) and Program (PGM), and shares a QR code so the audience can watch only the Program output.
-
-The API handles JWT authentication, role management (Director, Engineer, Replay Operator), Production CRUD, and Source CRUD. Real-time synchronization is planned on top of it.
+This repository contains the Node.js, Express, and MongoDB backend for **AeroCast**, a real-time OB Van Control Room Simulator. The API handles user authentication (JWT + roles), production management, video source management, broadcast take logging, and real-time Socket.io synchronization between the control room (Director) and the audience (Viewer).
 
 ## Related Links
-- **Live App:** [Insert Render URL]
-- **Frontend Repository:** [Insert Frontend GitHub Link]
+- **Backend API:** https://aerocast-backend.onrender.com
+- **Frontend Application:** https://aerocast-frontend.onrender.com
+- **Frontend Repository:** https://github.com/SjaafarAliKh/AeroCast-frontend
 
 ## Technologies Used
-- Node.js and Express
-- MongoDB and Mongoose
+- Node.js
+- Express.js
+- MongoDB
+- Mongoose
 - JSON Web Tokens (JWT)
 - bcrypt
-- CORS
 - dotenv
+- helmet
+- cors
+- express-rate-limit
+- morgan
+- socket.io
 
 ## Features
-- Sign-up, sign-in and token verification with JWT
-- Role management: `director`, `engineer`, `replay_operator`
-- Full CRUD for Productions
-- Full CRUD for Sources (cameras, replay, graphics)
-- Owner authorization: only the creator of a production can change it or its sources
-- A unique, random `shareToken` for each production, used for the audience link and QR code
+- User registration and login (JWT)
+- Role-based users: `director`, `engineer`, `replay_operator`
+- Authentication middleware (`verifyToken`)
+- Production CRUD with ownership checks
+- Source CRUD with owner checks + unique name per production
+- Cascade delete (production → sources + take logs)
+- Broadcast Take Log (CUT / AUTO events per production)
+- Real-time Socket.io (`/viewer` public read-only, `/control` JWT-protected)
+- `set_pvw` event (persist PVW source)
+- `pgm_status` event (notify viewers on source status change)
+- Rate Limiting (auth + standard)
+- Helmet security headers
+- Clear error handling with proper HTTP status codes
+- Strong `shareToken` (12-byte base64url) for public viewer access
+- Fallback to DB on server restart (`roomState` recovery)
 
 ## Project Structure
 ```text
-server/
-├── config/          # Database connection
-├── controllers/     # Request handling (auth, productions, sources)
-├── middleware/      # JWT verification
-├── models/          # Mongoose schemas (User, Production, Source)
-├── routes/          # Express route definitions
-├── server.js        # Entry point
+backend/
+├── config/
+│   ├── db.js
+│   └── socket.js
+├── controllers/
+│   ├── auth.controller.js
+│   ├── production.controller.js
+│   ├── source.controller.js
+│   └── takeLog.controller.js
+├── middleware/
+│   ├── verifyToken.js
+│   └── rateLimiters.js
+├── models/
+│   ├── User.js
+│   ├── Production.js
+│   ├── Source.js
+│   └── TakeLog.js
+├── routes/
+│   ├── auth.routes.js
+│   ├── production.routes.js
+│   ├── source.routes.js
+│   └── takeLog.routes.js
+├── .env
+├── server.js
 └── package.json
 ```
+
+## Folder Responsibilities
+| Folder | Purpose |
+|--------|---------|
+| config | Database connection and Socket.io setup |
+| controllers | HTTP request and response handling |
+| middleware | JWT auth, rate limiting |
+| models | Mongoose schemas (User, Production, Source, TakeLog) |
+| routes | Express route definitions |
+| server.js | Express app, Socket.io init, DB connection |
 
 ## Getting Started
 
 ### Prerequisites
 - Node.js
-- MongoDB locally or a MongoDB Atlas account
+- MongoDB (local or Atlas)
 
 ### Installation
 1. Clone the repository
 ```bash
-git clone [Insert Backend GitHub Link]
-cd aerocast-backend
+git clone https://github.com/SjaafarAliKh/AeroCast-backend.git
+cd AeroCast-backend
 ```
+
 2. Install dependencies
 ```bash
 npm install
 ```
-3. Create a `.env` file in the root directory
+
+3. Create the environment file
+
+Create `.env` in the root directory:
 ```env
 PORT=3000
 MONGODB_URI=your-connection-string
-JWT_SECRET=a-long-random-secret
-CLIENT_URL=http://localhost:5173
+CLIENT_URL=http://localhost:5173,https://aerocast-frontend.onrender.com
+JWT_SECRET=unique-password-no-one-would-guess
+NODE_ENV=development
 ```
+
 4. Start the development server
 ```bash
 npm run dev
 ```
-The API runs at `http://localhost:3000`.
+
+The API should be available at: `http://localhost:3000`
 
 ## Database Models
 
 ### User
 | Field | Type | Rules |
-| :--- | :--- | :--- |
-| username | String | Required, unique |
-| email | String | Required, unique |
-| hashedPassword | String | Required, hashed with bcrypt |
+|-------|------|-------|
+| username | String | Required, unique, trimmed |
+| email | String | Required, unique, lowercase |
+| hashedPassword | String | Required, hashed (bcrypt) |
+| fullName | String | Required, trimmed |
 | role | String | Enum: `director`, `engineer`, `replay_operator` |
+| createdAt | Date | Automatic |
+| updatedAt | Date | Automatic |
 
 ### Production
 | Field | Type | Rules |
-| :--- | :--- | :--- |
+|-------|------|-------|
 | title | String | Required |
 | status | String | Enum: `draft`, `live`, `ended` |
-| shareToken | String | Unique, random, generated on creation |
+| shareToken | String | Unique, 16-char base64url |
 | owner | ObjectId | Ref: User |
-| pgmSourceId | ObjectId | Ref: Source, the source currently on Program |
-| pvwSourceId | ObjectId | Ref: Source, the source currently on Preview |
+| pgmSourceId | ObjectId | Ref: Source (nullable) |
+| pvwSourceId | ObjectId | Ref: Source (nullable) |
+| programStartedAt | Date | Nullable |
+| createdAt | Date | Automatic |
+| updatedAt | Date | Automatic |
 
 ### Source
 | Field | Type | Rules |
-| :--- | :--- | :--- |
+|-------|------|-------|
 | production | ObjectId | Ref: Production |
-| name | String | Required, unique per production (CAM1, CAM2, EVS) |
+| name | String | Required, unique per production |
 | videoUrl | String | Required |
 | type | String | Enum: `camera`, `replay`, `graphics` |
 | status | String | Enum: `ok`, `down` |
 
-### Entity Relationships
-```mermaid
-erDiagram
-    USER ||--o{ PRODUCTION : owns
-    PRODUCTION ||--o{ SOURCE : has
-    PRODUCTION ||--o{ TAKELOG : has
-    SOURCE ||--o{ TAKELOG : "appears in"
-    USER ||--o{ TAKELOG : performs
-    PRODUCTION |o..o| SOURCE : "current PGM"
-    PRODUCTION |o..o| SOURCE : "current PVW"
-```
-- A User owns many Productions, and each Production has one owner.
-- A Production has many Sources, and each Source belongs to one Production.
-- A Production has many TakeLogs (planned).
-- A Source can appear in many TakeLogs (planned).
-- A User performs many TakeLogs (planned).
-- A Production references at most one Source as current PGM and one as current PVW.
-- The audience (Viewer) has no account and accesses a production through its `shareToken`.
+### TakeLog
+| Field | Type | Rules |
+|-------|------|-------|
+| production | ObjectId | Ref: Production |
+| source | ObjectId | Ref: Source |
+| performedBy | ObjectId | Ref: User |
+| action | String | Enum: `CUT`, `AUTO` |
+| createdAt | Date | Automatic |
 
-## API Endpoints
+## Entity Relationships
+- A **User** owns many **Productions**.
+- A **Production** has many **Sources** and many **TakeLogs**.
+- A **Source** appears in many **TakeLogs**.
+- A **User** performs many **TakeLogs**.
+- The audience (Viewer) has no account — access is by `shareToken` only.
 
-### Auth
+## API Base URL
+- Local development: `http://localhost:3000`
+- Production: `https://aerocast-backend.onrender.com`
+
+## Endpoints
+
+### Auth (`/auth`)
 | Method | Endpoint | Access | Description |
-| :--- | :--- | :--- | :--- |
-| POST | /auth/sign-up | Public | Register a user with a role |
-| POST | /auth/sign-in | Public | Sign in and receive a JWT |
+|--------|----------|--------|-------------|
+| POST | `/auth/sign-up` | Public | Register a new user |
+| POST | `/auth/sign-in` | Public | Login, receive JWT |
+| GET | `/auth/me` | Authenticated | Current user profile |
 
-### Productions
+### Productions (`/productions`)
 | Method | Endpoint | Access | Description |
-| :--- | :--- | :--- | :--- |
-| POST | /productions | Authenticated | Create a production |
-| GET | /productions | Authenticated | List my productions |
-| GET | /productions/:id | Owner | Get production details |
-| PUT | /productions/:id | Owner | Update a production |
-| DELETE | /productions/:id | Owner | Delete a production |
+|--------|----------|--------|-------------|
+| POST | `/productions` | Authenticated | Create a production |
+| GET | `/productions` | Authenticated | List my productions |
+| GET | `/productions/:id` | Owner | Production details |
+| PUT | `/productions/:id` | Owner | Update title / status |
+| DELETE | `/productions/:id` | Owner | Delete (cascade) |
 
-### Sources
+### Sources (`/productions/:productionId/sources`, `/sources/:sourceId`)
 | Method | Endpoint | Access | Description |
-| :--- | :--- | :--- | :--- |
-| POST | /productions/:productionId/sources | Owner | Add a source |
-| GET | /productions/:productionId/sources | Owner | List the sources of a production |
-| PUT | /sources/:sourceId | Owner | Update a source |
-| DELETE | /sources/:sourceId | Owner | Delete a source |
+|--------|----------|--------|-------------|
+| POST | `/productions/:productionId/sources` | Owner | Create a source |
+| GET | `/productions/:productionId/sources` | Owner | List sources |
+| PUT | `/sources/:sourceId` | Owner | Update source |
+| DELETE | `/sources/:sourceId` | Owner | Delete source |
+
+### TakeLogs (`/productions/:productionId/takes`)
+| Method | Endpoint | Access | Description |
+|--------|----------|--------|-------------|
+| GET | `/productions/:productionId/takes` | Owner | List take logs |
+
+### Socket.io Events
+| Namespace | Event | Direction | Description |
+|-----------|-------|-----------|-------------|
+| `/control` | `join_control` | Client → Server | Director joins a room (by `shareToken`) |
+| `/control` | `set_pvw` | Client → Server | Persist PVW source |
+| `/control` | `cut_pgm` | Client → Server | Instant cut to PGM |
+| `/control` | `auto_pgm` | Client → Server | 1-second AUTO transition |
+| `/control` | `take_logged` | Server → Client | Broadcast take log confirmation |
+| `/control` | `control_error` | Server → Client | Auth/validation error |
+| `/viewer` | `join_room` | Client → Server | Viewer joins (by `shareToken`) |
+| `/viewer` | `pgm_change` | Server → Client | PGM state update (late-joiner fallback) |
+| `/viewer` | `pgm_status` | Server → Client | Source status change (ok/down) |
+| `/viewer` | `room_error` | Server → Client | Invalid shareToken |
 
 ## Status Codes
-| Code | Meaning |
-| :--- | :--- |
+| Status | Meaning in this API |
+|--------|---------------------|
 | 200 | Successful request |
 | 201 | Resource created |
-| 400 | Validation error |
-| 401 | Authentication required or invalid token |
-| 403 | Authenticated but not the owner |
+| 400 | Invalid request / validation error |
+| 401 | Authentication required or invalid |
+| 403 | Authenticated but not permitted |
 | 404 | Resource not found |
-| 409 | Conflict, for example a duplicate source name |
+| 409 | Resource conflict (duplicate) |
+| 429 | Too many requests (rate limit) |
 | 500 | Unexpected server error |
 
-## Future Enhancements
-- Socket.io for real-time PVW and PGM synchronization with the audience
-- TakeLog model to record every CUT and AUTO
-- Public read-only route for viewers by `shareToken`
-- Security hardening: Helmet and rate limiting
+## Testing
+```bash
+npm test
+```
+
+*Automated tests are planned for future implementation.*
+
+## Future Enhancements (Stretch Goals)
+- Replay Operator UI (EVS slow-motion controls)
+- Engineer UI (link failure simulation / transmission status)
+- DSK / Scorebug overlay
+- Web Audio API (PFL / VU meters)
+- Automated tests (Jest + Supertest)
 
 ## Author
-Sayed Jaafar ([SjaafarAliKh](https://github.com/SjaafarAliKh)). Final project of the Software Engineering Bootcamp at General Assembly.
+Sayed Jaafar ([SjaafarAliKh](https://github.com/SjaafarAliKh)).
+
+## Credits
+Built as the final project of the Software Engineering Bootcamp at General Assembly Middle East.
