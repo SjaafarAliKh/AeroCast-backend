@@ -6,6 +6,26 @@ const Source = require("../models/Source");
 
 const roomState = new Map();
 
+function fallbackState(production, src) {
+    return {
+        pgmSourceId: src._id,
+        videoUrl: src.videoUrl,
+        name: src.name,
+        status: src.status,
+        currentTime: production.programMediaTime || 0,
+        playbackRate: 1,
+        isPlaying: true,
+        transitionType: "CUT",
+        updatedAt: production.programStartedAt
+            ? new Date(production.programStartedAt).getTime()
+            : Date.now(),
+    };
+}
+
+function withServerTime(state) {
+    return { ...state, serverTime: Date.now() };
+}
+
 function setupSocket(server) {
     const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:5173")
         .split(",")
@@ -40,24 +60,11 @@ function setupSocket(server) {
                 // Prefer cached state; fall back to DB after server restart
                 let state = roomState.get(shareToken);
                 if (!state && production.pgmSourceId) {
-                    const src = production.pgmSourceId;
-                    state = {
-                        pgmSourceId: src._id,
-                        videoUrl: src.videoUrl,
-                        name: src.name,
-                        status: src.status,
-                        currentTime: 0,
-                        playbackRate: 1,
-                        isPlaying: true,
-                        transitionType: "CUT",
-                        updatedAt: production.programStartedAt
-                            ? production.programStartedAt.getTime()
-                            : Date.now(),
-                    };
+                    state = fallbackState(production, production.pgmSourceId);
                 }
 
                 if (state) {
-                    socket.emit("pgm_change", { ...state, serverTime: Date.now() });
+                    socket.emit("pgm_change", withServerTime(state));
                 }
             } catch (err) {
                 console.error("join_room error:", err);
@@ -89,7 +96,7 @@ function setupSocket(server) {
             try {
                 if (!shareToken) return;
 
-                const production = await Production.findOne({ shareToken });
+                const production = await Production.findOne({ shareToken }).populate("pgmSourceId");
                 if (!production) return socket.emit("control_error", { message: "Production not found" });
 
                 const userId = socket.data.user?.id || socket.data.user?._id;
@@ -101,6 +108,12 @@ function setupSocket(server) {
 
                 socket.join(shareToken);
                 socket.data.shareToken = shareToken;
+
+                let state = roomState.get(shareToken);
+                if (!state && production.pgmSourceId?.videoUrl) {
+                    state = fallbackState(production, production.pgmSourceId);
+                }
+                if (state) socket.emit("pgm_change", withServerTime(state));
             } catch (err) {
                 socket.emit("control_error", { message: "Failed to join control room" });
             }
@@ -131,6 +144,7 @@ function setupSocket(server) {
         });
 
         const handleProgramSwitch = async (socket, payload, type = "CUT") => {
+            const takenAt = Date.now();
             try {
                 const {
                     productionId,
@@ -154,6 +168,8 @@ function setupSocket(server) {
                     });
                 }
 
+                const previousState = roomState.get(production.shareToken);
+
                 const [log] = await Promise.all([
                     TakeLog.create({
                         production: productionId,
@@ -163,11 +179,13 @@ function setupSocket(server) {
                     }),
                     Production.updateOne(
                         { _id: productionId },
-                        { pgmSourceId: sourceId, programStartedAt: new Date() }
+                        {
+                            pgmSourceId: sourceId,
+                            programStartedAt: new Date(takenAt),
+                            programMediaTime: currentTime,
+                        }
                     ),
                 ]);
-
-                const previousState = roomState.get(production.shareToken);
 
                 const state = {
                     pgmSourceId: sourceId,
@@ -190,15 +208,14 @@ function setupSocket(server) {
                     previousIsPlaying:
                         type === "AUTO" ? previousState?.isPlaying !== false : false,
                     previousUpdatedAt:
-                        type === "AUTO" ? previousState?.updatedAt ?? Date.now() : null,
-                    updatedAt: Date.now(),
+                        type === "AUTO" ? previousState?.updatedAt ?? takenAt : null,
+                    updatedAt: takenAt,
                 };
 
                 roomState.set(production.shareToken, state);
-                viewerNs.to(production.shareToken).emit("pgm_change", {
-                    ...state,
-                    serverTime: Date.now(),
-                });
+                const message = withServerTime(state);
+                viewerNs.to(production.shareToken).emit("pgm_change", message);
+                socket.emit("pgm_change", message);
                 socket.emit("take_logged", log);
             } catch (err) {
                 console.error("handleProgramSwitch error:", err);
@@ -208,6 +225,55 @@ function setupSocket(server) {
 
         socket.on("cut_pgm", (payload) => handleProgramSwitch(socket, payload, "CUT"));
         socket.on("auto_pgm", (payload) => handleProgramSwitch(socket, payload, "AUTO"));
+
+        socket.on("pgm_sync", async (payload) => {
+            try {
+                const {
+                    productionId,
+                    sourceId,
+                    currentTime = 0,
+                    playbackRate = 1,
+                    isPlaying = true,
+                } = payload || {};
+                if (!productionId || !sourceId) return;
+
+                const production = await Production.findById(productionId);
+                const userId = socket.data.user?._id || socket.data.user?.id;
+                if (!production || production.owner.toString() !== userId?.toString()) {
+                    return socket.emit("control_error", { message: "Not authorized." });
+                }
+
+                const currentState = roomState.get(production.shareToken);
+                if (!currentState || String(currentState.pgmSourceId) !== String(sourceId)) {
+                    return;
+                }
+
+                const syncedAt = Date.now();
+                const nextState = {
+                    ...currentState,
+                    currentTime,
+                    playbackRate,
+                    isPlaying,
+                    transitionType: "CUT",
+                    transitionDuration: 0,
+                    previousVideoUrl: null,
+                    previousSourceId: null,
+                    updatedAt: syncedAt,
+                };
+
+                roomState.set(production.shareToken, nextState);
+                await Production.updateOne(
+                    { _id: productionId },
+                    { $set: { programMediaTime: currentTime } }
+                );
+
+                const message = withServerTime(nextState);
+                viewerNs.to(production.shareToken).emit("pgm_change", message);
+                socket.emit("pgm_change", message);
+            } catch (err) {
+                console.error("pgm_sync error:", err);
+            }
+        });
     });
 
     return io;

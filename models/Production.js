@@ -37,6 +37,11 @@ const productionSchema = new mongoose.Schema(
             type: Date,
             default: null,
         },
+        // Media position, in seconds, at the moment Program was taken
+        programMediaTime: {
+            type: Number,
+            default: 0,
+        },
     },
     { timestamps: true }
 );
