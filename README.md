@@ -24,15 +24,15 @@ This repository contains the Node.js, Express, and MongoDB backend for **AeroCas
 
 ## Features
 - User registration and login (JWT)
-- Role-based users: `director`, `engineer`, `replay_operator`
+- Role-based user profiles: `director`, `engineer`, `replay_operator` (control room currently owner-scoped)
 - Authentication middleware (`verifyToken`)
 - Production CRUD with ownership checks
 - Source CRUD with owner checks + unique name per production
 - Cascade delete (production → sources + take logs)
-- Broadcast Take Log (CUT / AUTO events per production)
-- Real-time Socket.io (`/viewer` public read-only, `/control` JWT-protected)
+- Broadcast Take Log (`CUT` / `AUTO` events per production)
+- Real-time Socket.io (`/viewer` public read-only, `/control` JWT-protected + owner check)
 - `set_pvw` event (persist PVW source)
-- `pgm_status` event (notify viewers on source status change)
+- `pgm_sync` event (sync playback position, rate, and play/pause without adding `TakeLog` entries)
 - Rate Limiting (auth + standard)
 - Helmet security headers
 - Clear error handling with proper HTTP status codes
@@ -103,7 +103,7 @@ Create `.env` in the root directory:
 PORT=3000
 MONGODB_URI=your-connection-string
 CLIENT_URL=http://localhost:5173,https://aerocast-frontend.onrender.com
-JWT_SECRET=unique-password-no-one-would-guess
+JWT_SECRET=replace-with-a-strong-random-secret
 NODE_ENV=development
 ```
 
@@ -132,11 +132,12 @@ The API should be available at: `http://localhost:3000`
 |-------|------|-------|
 | title | String | Required |
 | status | String | Enum: `draft`, `live`, `ended` |
-| shareToken | String | Unique, 16-char base64url |
+| shareToken | String | Unique, 12-byte base64url |
 | owner | ObjectId | Ref: User |
 | pgmSourceId | ObjectId | Ref: Source (nullable) |
 | pvwSourceId | ObjectId | Ref: Source (nullable) |
 | programStartedAt | Date | Nullable |
+| programMediaTime | Number | Default: `0` (media position in seconds) |
 | createdAt | Date | Automatic |
 | updatedAt | Date | Automatic |
 
@@ -168,6 +169,10 @@ The API should be available at: `http://localhost:3000`
 
 ### Entity Relationship Diagram (ERD)
 
+![AeroCast ERD](docs/aerocast-erd.png)
+
+<summary>Mermaid ER Diagram source</summary>
+
 ```mermaid
 erDiagram
     USER ||--o{ PRODUCTION : "owns"
@@ -195,11 +200,12 @@ erDiagram
         ObjectId _id PK
         String title "required"
         String status "enum: draft, live, ended"
-        String shareToken UK "unique, 16-char"
+        String shareToken UK "unique, 12-byte base64url"
         ObjectId owner FK "ref: User"
         ObjectId pgmSourceId FK "ref: Source"
         ObjectId pvwSourceId FK "ref: Source"
         Date programStartedAt
+        Number programMediaTime
         Date createdAt
         Date updatedAt
     }
@@ -263,16 +269,16 @@ erDiagram
 ### Socket.io Events
 | Namespace | Event | Direction | Description |
 |-----------|-------|-----------|-------------|
-| `/control` | `join_control` | Client → Server | Director joins a room (by `shareToken`) |
+| `/control` | `join_control` | Client → Server | Owner joins control room (by `shareToken`) and receives current `pgm_change` |
 | `/control` | `set_pvw` | Client → Server | Persist PVW source |
-| `/control` | `cut_pgm` | Client → Server | Instant cut to PGM |
-| `/control` | `auto_pgm` | Client → Server | 1-second AUTO transition |
-| `/control` | `take_logged` | Server → Client | Broadcast take log confirmation |
-| `/control` | `control_error` | Server → Client | Auth/validation error |
-| `/viewer` | `join_room` | Client → Server | Viewer joins (by `shareToken`) |
-| `/viewer` | `pgm_change` | Server → Client | PGM state update (late-joiner fallback) |
-| `/viewer` | `pgm_status` | Server → Client | Source status change (ok/down) |
-| `/viewer` | `room_error` | Server → Client | Invalid shareToken |
+| `/control` | `cut_pgm` | Client → Server | Instant cut to PGM (logs `TakeLog`, updates `Production`, broadcasts `pgm_change`) |
+| `/control` | `auto_pgm` | Client → Server | 1-second AUTO transition with previous-state metadata (broadcasts `pgm_change`) |
+| `/control` | `pgm_sync` | Client → Server | Sync playback position, rate, and play/pause (updates `programMediaTime`, broadcasts `pgm_change`) |
+| `/control` | `take_logged` | Server → Client | Take log confirmation |
+| `/control` | `control_error` | Server → Client | Auth/ownership/validation error |
+| `/viewer` | `join_room` | Client → Server | Viewer joins (by `shareToken`) and receives `pgm_change` |
+| `/viewer` | `pgm_change` | Server → Client | PGM state update with `serverTime` (cached or DB fallback) |
+| `/viewer` | `room_error` | Server → Client | Invalid `shareToken` |
 
 ## Status Codes
 | Status | Meaning in this API |
@@ -295,8 +301,7 @@ npm test
 *Automated tests are planned for future implementation.*
 
 ## Future Enhancements (Stretch Goals)
-- Replay Operator UI (EVS slow-motion controls)
-- Engineer UI (link failure simulation / transmission status)
+- Multi-user invite tokens and role-enforced RBAC
 - DSK / Scorebug overlay
 - Web Audio API (PFL / VU meters)
 - Automated tests (Jest + Supertest)
